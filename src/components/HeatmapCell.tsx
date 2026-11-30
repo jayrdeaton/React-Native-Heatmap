@@ -29,6 +29,8 @@ interface HeatmapCellProps {
   selectedBorderColor: string
   dataFadeDelay?: number
   animationDuration?: number
+  /** How many times today pulses before it rests; as long as it's on screen when left out */
+  todayPulses?: number
   /** Before the calendar's minDate: dimmed, and not a button */
   unavailable?: boolean
   pressable?: PressableComponent
@@ -55,6 +57,9 @@ function sameLook(a: Look, b: Look): boolean {
   return a.emptyColor === b.emptyColor && a.normalizedValue === b.normalizedValue && sameSegments(a.segments, b.segments)
 }
 
+// Whether a look is one flat color, which a plain View draws: every solid day, and an empty day in any mode
+const isFlat = (look: Look) => !look.hasData || look.cellMode === 'solid'
+
 function getDotPositions(n: number, size: number): { x: number; y: number }[] {
   const cols = Math.ceil(Math.sqrt(n))
   const rows = Math.ceil(n / cols)
@@ -66,18 +71,10 @@ function getDotPositions(n: number, size: number): { x: number; y: number }[] {
   }))
 }
 
-// One look in a square of its own. As a layer of a fade it's opaque: an empty day is its empty color, and a gradient
-// blooms from the empty color rather than from whatever is under it, so a finished fade can drop the layers under it and
-// the cell doesn't change
+// One look in a square of its own, for the modes a plain View can't draw (and a day that doesn't animate, whose outline it
+// carries). As a layer of a fade it's opaque: a gradient blooms from the empty color rather than from whatever is under it,
+// so a finished fade can drop the layers under it and the cell doesn't change
 function drawLook({ hasData, cellMode, color, emptyColor, normalizedValue, segments }: Look, id: string, size: number, radius: number, layer: boolean, border: React.ReactNode) {
-  if (layer && !hasData) {
-    return (
-      <Svg width={size} height={size}>
-        <Rect x={0} y={0} width={size} height={size} rx={radius} ry={radius} fill={emptyColor} />
-      </Svg>
-    )
-  }
-
   const gradientId = `grad-${id}`
   const clipId = `clip-${id}`
   const activeSegments = segments && segments.length > 0 ? segments : null
@@ -161,11 +158,15 @@ function drawLook({ hasData, cellMode, color, emptyColor, normalizedValue, segme
   )
 }
 
-function HeatmapCellComponent({ date, value, color, emptyColor, size, radius, gutter, cellMode, normalizedValue, segments, onPress, isToday = false, isSelected = false, animated: isAnimated = false, renderCell, dataPoint, todayBorderColor, selectedBorderColor, dataFadeDelay = 0, animationDuration = 350, unavailable = false, pressable }: HeatmapCellProps) {
+function HeatmapCellComponent({ date, value, color, emptyColor, size, radius, gutter, cellMode, normalizedValue, segments, onPress, isToday = false, isSelected = false, animated: isAnimated = false, renderCell, dataPoint, todayBorderColor, selectedBorderColor, dataFadeDelay = 0, animationDuration = 350, todayPulses, unavailable = false, pressable }: HeatmapCellProps) {
   // A host's pressable (a haptic on touch-down, say) is handed the cell's own onPressIn/onPressOut, so it adds to the press animation
   const Pressable = pressable ?? NativePressable
   const [pressScale] = useState(() => new Animated.Value(1))
   const [pulseScale] = useState(() => new Animated.Value(1))
+  // The press spring's Animated.View comes with the first press: a year of them was a fifth of what the calendar costs to draw
+  // on a budget phone, and a day is rarely pressed. The square takes no touches, so the finger is on the Pressable, which
+  // stays: a touch whose own view goes under it never ends (and on web, its click never comes)
+  const [springs, setSprings] = useState(false)
 
   // When the day's data changes, its next look fades in over the one it shows, on its column's delay, so a change to the
   // whole calendar (a filter, a new busiest day rescaling every shade) ripples across it as the first data does (see
@@ -176,7 +177,7 @@ function HeatmapCellComponent({ date, value, color, emptyColor, size, radius, gu
   // Today's pulse runs natively on iOS and Android. react-native-web can't drive Animated natively, so there it would
   // run from JavaScript, a React commit every frame for as long as today is on screen; a CSS animation of the same
   // scale runs on the compositor instead (styles.pulse)
-  const pulsing = isToday && isAnimated
+  const pulsing = isToday && isAnimated && todayPulses !== 0
   const cssPulse = pulsing && Platform.OS === 'web'
 
   useEffect(() => {
@@ -184,13 +185,13 @@ function HeatmapCellComponent({ date, value, color, emptyColor, size, radius, gu
       pulseScale.setValue(1)
       return
     }
-    const pulse = Animated.loop(Animated.sequence([Animated.timing(pulseScale, { toValue: 1.2, duration: animationDuration * PULSE_HALF, useNativeDriver: true, easing: Easing.inOut(Easing.sin) }), Animated.timing(pulseScale, { toValue: 1, duration: animationDuration * PULSE_HALF, useNativeDriver: true, easing: Easing.inOut(Easing.sin) })]))
+    const pulse = Animated.loop(Animated.sequence([Animated.timing(pulseScale, { toValue: 1.2, duration: animationDuration * PULSE_HALF, useNativeDriver: true, easing: Easing.inOut(Easing.sin) }), Animated.timing(pulseScale, { toValue: 1, duration: animationDuration * PULSE_HALF, useNativeDriver: true, easing: Easing.inOut(Easing.sin) })]), { iterations: todayPulses ?? -1 })
     pulse.start()
     return () => {
       pulse.stop()
       pulseScale.setValue(1)
     }
-  }, [pulsing, cssPulse, pulseScale, animationDuration])
+  }, [pulsing, cssPulse, pulseScale, animationDuration, todayPulses])
 
   const handlePress = useCallback(() => {
     onPress?.(date, value)
@@ -198,6 +199,7 @@ function HeatmapCellComponent({ date, value, color, emptyColor, size, radius, gu
 
   const handlePressIn = useCallback(() => {
     if (!isAnimated) return
+    setSprings(true)
     Animated.spring(pressScale, { toValue: 0.82, useNativeDriver: true, speed: 50, bounciness: 0 }).start()
   }, [isAnimated, pressScale])
 
@@ -220,47 +222,57 @@ function HeatmapCellComponent({ date, value, color, emptyColor, size, radius, gu
   const borderColor = isSelected ? selectedBorderColor : todayBorderColor
   const todayBorder = isToday || isSelected ? <Rect x={borderInset} y={borderInset} width={size - borderInset * 2} height={size - borderInset * 2} rx={Math.max(0, radius - borderInset)} ry={Math.max(0, radius - borderInset)} fill='none' stroke={borderColor} strokeWidth={borderWidth} /> : null
 
-  // Every look the cell holds, oldest at the bottom, over an empty base. An empty look at the bottom is the base itself.
-  // The outline goes over them all, so it never fades
-  const layerViews = layers.map((layer, i) => {
-    if (i === 0 && !layer.look.hasData) return null
-    // An empty look draws in the empty color as it is now, as the base does
-    return (
-      <FadeLayerView key={layer.id} layer={layer} top={top} style={styles.overlay}>
-        {drawLook(layer.look.hasData ? layer.look : { ...layer.look, emptyColor }, `${date}-${layer.id}`, size, radius, true, null)}
-      </FadeLayerView>
-    )
-  })
-
-  const cell = (
-    <Animated.View style={{ transform }}>
-      {renderCell ? (
-        renderCell(dataPoint ?? null, date)
-      ) : isAnimated ? (
-        <View style={{ width: size, height: size }}>
-          <Svg width={size} height={size}>
-            <Rect x={0} y={0} width={size} height={size} rx={radius} ry={radius} fill={emptyColor} />
-          </Svg>
-          {layerViews}
-          {todayBorder && (
-            <View style={styles.overlay}>
-              <Svg width={size} height={size}>
-                {todayBorder}
-              </Svg>
-            </View>
-          )}
-        </View>
-      ) : (
-        drawLook(look, date, size, radius, false, todayBorder)
-      )}
-    </Animated.View>
+  const square: ViewStyle = { borderRadius: radius, height: size, width: size }
+  const outline = todayBorder && (
+    <View style={styles.overlay}>
+      <Svg width={size} height={size}>
+        {todayBorder}
+      </Svg>
+    </View>
   )
+
+  // What the day is drawn from: its square and what goes in it. A flat look is the square's own background, so a settled day
+  // is one view. An SVG square is several native views and, on Android, a drawing of its own made in software, and a year of
+  // them took a budget phone two seconds to draw
+  let box: ViewStyle | undefined
+  let content: React.ReactNode
+  if (renderCell) {
+    content = renderCell(dataPoint ?? null, date)
+  } else if (isAnimated) {
+    // Every look the cell holds, oldest at the bottom, over an empty base; a flat look at the bottom is the base itself. An
+    // empty look draws in the empty color as it is now, as the base does. The outline goes over them all, so it never fades
+    const bottom = layers[0].look
+    const flatColor = (layerLook: Look) => (layerLook.hasData ? layerLook.color : emptyColor)
+    box = { ...square, backgroundColor: isFlat(bottom) ? flatColor(bottom) : emptyColor, pointerEvents: 'none' }
+    content = (
+      <>
+        {layers.map((layer, i) => {
+          if (isFlat(layer.look)) return i === 0 ? null : <FadeLayerView key={layer.id} layer={layer} top={top} style={[styles.overlay, square, { backgroundColor: flatColor(layer.look) }]} />
+          return (
+            <FadeLayerView key={layer.id} layer={layer} top={top} style={styles.overlay}>
+              {drawLook(layer.look, `${date}-${layer.id}`, size, radius, true, null)}
+            </FadeLayerView>
+          )
+        })}
+        {outline}
+      </>
+    )
+  } else if (cellMode === 'solid') {
+    box = { ...square, backgroundColor: color, pointerEvents: 'none' }
+    content = outline
+  } else {
+    content = drawLook(look, date, size, radius, false, todayBorder)
+  }
+
+  // What a renderCell draws is scaled from the start, so a press never mounts it again
+  const scaled = springs || (pulsing && !cssPulse) || !!renderCell
+  const cell = scaled ? <Animated.View style={[box, { transform }]}>{content}</Animated.View> : box ? <View style={box}>{content}</View> : content
 
   // On web the pulse goes on a view of its own around the cell, since a CSS animation of transform would override the
   // press spring's transform on the same view. The two scales compose about the same center, as they do natively
   return (
     <Pressable onPress={handlePress} onPressIn={unavailable ? undefined : handlePressIn} onPressOut={unavailable ? undefined : handlePressOut} disabled={!onPress || unavailable} accessibilityLabel={`${date}: ${unavailable ? 'unavailable' : `${value} ${value === 1 ? 'event' : 'events'}`}`} accessibilityRole='button' accessibilityState={unavailable ? { disabled: true } : undefined} style={[{ padding: cellPad, marginRight: extra, marginBottom: extra }, unavailable && styles.dimmed]}>
-      {cssPulse ? <View style={[styles.pulse, css({ animationDuration: `${animationDuration * PULSE_HALF * 2}ms` })]}>{cell}</View> : cell}
+      {cssPulse ? <View style={[styles.pulse, css({ animationDuration: `${animationDuration * PULSE_HALF * 2}ms`, animationIterationCount: todayPulses ?? 'infinite' })]}>{cell}</View> : cell}
     </Pressable>
   )
 }
@@ -275,7 +287,6 @@ const styles = StyleSheet.create({
   // The native loop's look: 1 to 1.2 and back, each half eased with Easing.inOut(Easing.sin), whose curve this
   // cubic-bezier follows to within 0.2%. A timing function applies to each interval between keyframes, so to each half
   pulse: css({
-    animationIterationCount: 'infinite',
     // As CSS strings: react-native-web only turns a transform array into CSS at a style's top level, and inside a
     // keyframe one becomes a declaration the browser drops, leaving every step empty
     animationKeyframes: { '0%': { transform: 'scale(1)' }, '50%': { transform: 'scale(1.2)' }, '100%': { transform: 'scale(1)' } },

@@ -27,12 +27,14 @@ interface WeekColumnProps {
   /** Today (YYYY-MM-DD) on the calendar's clock, outlined and pulsing. .Calendar reads it each render and hands it down,
    * so it moves on past midnight */
   today: string
+  /** See .Calendar's todayPulses */
+  todayPulses?: number
   /** Days before it are dimmed and can't be pressed (see .Calendar's minDate) */
   minDate?: string
   pressable?: PressableComponent
 }
 
-function WeekColumnComponent({ week, dataMap, colorScale, theme, cellMode, autoScale, dataRange, onCellPress, animated, renderCell, columnIndex, totalColumns, animationDirection, animationDuration, waveStep, selectedDate, today, minDate, pressable }: WeekColumnProps) {
+function WeekColumnComponent({ week, dataMap, colorScale, theme, cellMode, autoScale, dataRange, onCellPress, animated, renderCell, columnIndex, totalColumns, animationDirection, animationDuration, waveStep, selectedDate, today, todayPulses, minDate, pressable }: WeekColumnProps) {
   const { cellSize, cellRadius, gutterSize, todayBorderColor, selectedBorderColor } = theme
   const pitch = cellPitch(cellSize, gutterSize)
   const emptyColor = colorScale.emptyColor ?? colorScale.colors[0]
@@ -53,7 +55,7 @@ function WeekColumnComponent({ week, dataMap, colorScale, theme, cellMode, autoS
         const color = point?.color ?? (autoScale && dataRange ? getAutoScaleColor(effectiveValue, dataRange.min, dataRange.max, colorScale) : getColorForValue(effectiveValue, colorScale))
         const normalizedValue = getNormalizedValue(effectiveValue, colorScale, dataRange?.max)
 
-        return <HeatmapCell key={date} date={date} value={value} color={color} emptyColor={emptyColor} size={cellSize} radius={cellRadius} gutter={gutterSize} cellMode={cellMode} normalizedValue={normalizedValue} segments={segments} onPress={onCellPress} isToday={date === today} isSelected={date === selectedDate} animated={animated} renderCell={renderCell} dataPoint={point} todayBorderColor={todayBorderColor} selectedBorderColor={selectedBorderColor} dataFadeDelay={dataFadeDelay} animationDuration={animationDuration} unavailable={!!minDate && date < minDate} pressable={pressable} />
+        return <HeatmapCell key={date} date={date} value={value} color={color} emptyColor={emptyColor} size={cellSize} radius={cellRadius} gutter={gutterSize} cellMode={cellMode} normalizedValue={normalizedValue} segments={segments} onPress={onCellPress} isToday={date === today} isSelected={date === selectedDate} animated={animated} renderCell={renderCell} dataPoint={point} todayBorderColor={todayBorderColor} selectedBorderColor={selectedBorderColor} dataFadeDelay={dataFadeDelay} animationDuration={animationDuration} todayPulses={todayPulses} unavailable={!!minDate && date < minDate} pressable={pressable} />
       })}
     </View>
   )

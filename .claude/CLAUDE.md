@@ -49,10 +49,13 @@ src/
   components/
     HeatmapCalendar.tsx           - public .Calendar: year grid, horizontal scroll + onEndReached, month/day labels, the selected day
                                      (its own, or the host's with selectedDate, taps then only reported) and the tooltip drawn from it;
-                                     draws the cells after the first idle moment (requestIdleCallback, setTimeout where it's missing);
+                                     draws the weeks in view at the first idle moment (requestIdleCallback, setTimeout where it's missing)
+                                     and the older ones 4 at a time after it, each once the last is on screen (onShown), over a blank of
+                                     their width;
                                      the whole calendar is a Pressable (pressable or React Native's) that clears the selection;
                                      measures how many weeks are in view for the ripple's step (waveStep)
-    HeatmapCell.tsx                - one SVG cell; renders all six cellMode variants (solid/gradient/density/stacked/dots/priority);
+    HeatmapCell.tsx                - one cell; a flat look (solid, or an empty day in any mode) is the square's own View, the other
+                                     cellMode variants (gradient/density/stacked/dots/priority) and the outline are SVG;
                                      animated, it holds a stack of looks (useFadeLayers), its next one fading in over the rest on its
                                      column's delay (the ripple); press/pulse animations via RN's built-in Animated API, except
                                      today's pulse on web, a CSS keyframe animation
@@ -232,3 +235,16 @@ Enforced by ESLint + Prettier - run `npm run lint` before finishing any task. `e
 - `react-hooks/rules-of-hooks` - error, not a warning
 - `react-hooks/exhaustive-deps`, `react-hooks/refs`, `react-hooks/immutability`, `react-hooks/preserve-manual-memoization`, `react-hooks/set-state-in-effect`
 - `package-json/order-properties`, `package-json/sort-collections` - on `package.json` itself
+
+## Cheap to draw on a budget phone (2026-11-30)
+
+Jay, in CardTastic: its Stats screen was slow to open on his LG Stylo 6 (Android 10, Cortex-A53), and the calendar was most of it: 1.4 to 1.7 s of React render and about 2,250 native views for a year (365 days), all in one commit, then a RenderThread that never rested. CardTastic's CLAUDE.md, "The Stats screen on the LG Stylo 6", has the method and every number.
+
+- **A flat look is a plain `View`.** Every day was a `Pressable`, an `Animated.View`, a `View` and one or two `Svg`s, and an `Svg` is three native views (itself, a group, the rect) that Android draws in software. A solid day, and an empty day in any mode, draws one flat color, so the square's own `backgroundColor` is it: two views a day, no SVG, about 790 for the year. `isFlat` says which looks; the bottom look, once settled, is the square itself, so a fade is layers over it and nothing sits under it. The other modes draw as before, over the square in the empty color, and the outline stays an `Svg` over everything (one or two a calendar).
+- **The press spring's `Animated.View` comes with the first press** (`springs`): a year of them was a fifth of the render. The square that gives way to it takes no touches (`pointerEvents: 'none'`), so the touch is on the `Pressable`, which stays: a touch whose own view goes under it never ends on a phone, and a browser sends no click for one. What a `renderCell` draws is in an `Animated.View` from the start, as it was, so a press never mounts a host's component again.
+- **The weeks in view first** (`drawnWeeks`, counted from the newest): at the first idle moment, as the whole year was, the weeks that fit (or a phone's, if it hasn't been measured) plus one; then `WEEKS_A_STEP` (4) more at a time, over a blank of the rest's width so nothing moves. The columns are keyed by their distance from the newest, so a range reaching further back mounts only its own days (keyed from the oldest, every day mounted again).
+- **Each step waits for the last to be on screen** (`onShown`: two animation frames, then an idle moment). Idle moments alone are the JavaScript thread's, and it's idle while Android's main thread is still building the views of the commit before, so a screen that had handed over all its steps couldn't draw until every one was built.
+- **`todayPulses`** (new prop on `.Calendar`): how many times today pulses before it rests. Any endless animation has the whole window redrawn every frame on Android (the RenderThread walks every view, off screen or not): CardTastic's Stats sat at 95% of one for as long as it was open. Left out, it pulses forever, as it did.
+- **Same pixels:** a View's `borderRadius` square is the `Rect`'s `rx` square.
+- **Tests:** `HeatmapCell.test.tsx` reads the squares' colors off `View` and `Animated.View` as well as `Rect` (`drawsItsFill`), plus the plain View until the first press, `renderCell` mounted once, a flat look over an SVG one, and `todayPulses`; `HeatmapCalendar.test.tsx` the weeks in view first, the blank's width, the two frames, no further idle moments once drawn, and the weeks kept where they are. Each fails with its line undone.
+- **Not checked:** iOS on a device or simulator, Lumber (its calendar takes the same path), and the five SVG modes on a device.

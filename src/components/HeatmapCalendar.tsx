@@ -12,25 +12,41 @@ import { MonthLabels } from './MonthLabels'
 import { Tooltip } from './Tooltip'
 import { WeekColumn } from './WeekColumn'
 
-export function HeatmapCalendar({ data: dataProp, startDate: startDateProp, endDate: endDateProp, color, colorScale: colorScaleProp, theme: themeProp, cellMode = 'solid', colorScheme, autoScale = true, showMonthLabels = true, showDayLabels = true, onDayPress, onSelectionChange, selectedDate: selectedDateProp, minDate, renderTooltip, renderCell, animated = false, animationDirection = 'rtl', animationDuration = 350, scrollEnabled = true, onEndReached, onEndReachedThreshold = 0.1, tooltipLabel, tooltipEmptyLabel, pressable, timeZone = 'local' }: HeatmapProps) {
+// The weeks drawn at each idle moment after the first, about as many squares as a budget phone draws without dropping a frame
+const WEEKS_A_STEP = 4
+// A phone's calendar, for a first idle moment that comes before the calendar has been measured
+const UNMEASURED_WIDTH = 360
+
+// Runs at the next idle moment, and returns its cancel. requestIdleCallback replaces InteractionManager (removed from React
+// Native 0.88); Safari on web doesn't ship it, so a zero-delay timeout stands in there
+function onIdle(run: () => void): () => void {
+  if (typeof requestIdleCallback === 'function') {
+    const handle = requestIdleCallback(run)
+    return () => cancelIdleCallback(handle)
+  }
+  const handle = setTimeout(run, 0)
+  return () => clearTimeout(handle)
+}
+
+// Runs at the idle moment after what's drawn so far has reached the screen, and returns its cancel. On Android a screen's views
+// are built on the main thread, and weeks handed over before it has drawn are built before it can: the first frame is the one
+// that builds what was just drawn, the second the one after it's shown
+function onShown(run: () => void): () => void {
+  let cancel = () => cancelAnimationFrame(frame)
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => (cancel = onIdle(run)))
+  })
+  return () => cancel()
+}
+
+export function HeatmapCalendar({ data: dataProp, startDate: startDateProp, endDate: endDateProp, color, colorScale: colorScaleProp, theme: themeProp, cellMode = 'solid', colorScheme, autoScale = true, showMonthLabels = true, showDayLabels = true, onDayPress, onSelectionChange, selectedDate: selectedDateProp, minDate, renderTooltip, renderCell, animated = false, animationDirection = 'rtl', animationDuration = 350, todayPulses, scrollEnabled = true, onEndReached, onEndReachedThreshold = 0.1, tooltipLabel, tooltipEmptyLabel, pressable, timeZone = 'local' }: HeatmapProps) {
   const Pressable = pressable ?? NativePressable
-  const [ready, setReady] = useState(false)
+  // The weeks drawn so far, counted from the newest
+  const [drawnWeeks, setDrawnWeeks] = useState(0)
   const [ownSelectedDate, setOwnSelectedDate] = useState<string | null>(null)
   // A host passing selectedDate owns the selection; otherwise the calendar keeps its own
   const controlled = selectedDateProp !== undefined
   const selectedDate = controlled ? selectedDateProp : ownSelectedDate
-
-  // Draws the grid after the first idle moment so mounting stays cheap. requestIdleCallback
-  // replaces InteractionManager (removed from React Native 0.88); Safari on web doesn't ship
-  // it, so a zero-delay timeout stands in there.
-  useEffect(() => {
-    if (typeof requestIdleCallback === 'function') {
-      const handle = requestIdleCallback(() => setReady(true))
-      return () => cancelIdleCallback(handle)
-    }
-    const handle = setTimeout(() => setReady(true), 0)
-    return () => clearTimeout(handle)
-  }, [])
 
   // The grid is built from days, so it's keyed on them rather than on the Dates: a host passing a new Date for the same
   // day each render (endDate={new Date()} reads naturally) would otherwise rebuild it, and every column, on every render.
@@ -108,9 +124,24 @@ export function HeatmapCalendar({ data: dataProp, startDate: startDateProp, endD
   const pitch = cellPitch(theme.cellSize, theme.gutterSize)
   const gridHeight = 7 * pitch + (showMonthLabels ? theme.monthLabelHeight : 0)
 
+  // Draws the weeks in view at the first idle moment, so mounting stays cheap, and the older ones a few at a time as the
+  // device has more: a year is 365 squares, and a phone shows a third of them. The weeks to come are a blank of their width,
+  // so nothing moves as they arrive
+  const viewWidthRef = useRef(0)
+  const totalWeeks = weeks.length
+  useEffect(() => {
+    if (drawnWeeks >= totalWeeks) return
+    if (drawnWeeks === 0) return onIdle(() => setDrawnWeeks(Math.ceil((viewWidthRef.current || UNMEASURED_WIDTH) / pitch) + 1))
+    return onShown(() => setDrawnWeeks(drawnWeeks + WEEKS_A_STEP))
+  }, [drawnWeeks, totalWeeks, pitch])
+
   // The fades' wave crosses the weeks in view in a bounded time, so it's measured by how many fit
   const [viewWidth, setViewWidth] = useState(0)
-  const handleLayout = useCallback((event: LayoutChangeEvent) => setViewWidth(event.nativeEvent.layout.width), [])
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    viewWidthRef.current = event.nativeEvent.layout.width
+    setViewWidth(event.nativeEvent.layout.width)
+  }, [])
+  const blankWeeks = Math.max(0, totalWeeks - drawnWeeks)
   const step = waveStep(animationDuration, Math.ceil(viewWidth / pitch))
 
   // A tap elsewhere clears the selection, so it's only a press while there's one to clear: a host's pressable (a haptic on
@@ -123,7 +154,12 @@ export function HeatmapCalendar({ data: dataProp, startDate: startDateProp, endD
         <ScrollView horizontal scrollEnabled={scrollEnabled} showsHorizontalScrollIndicator={false} scrollEventThrottle={16} onScroll={handleScroll} style={styles.scrollView}>
           <View style={{ height: gridHeight, transform: [{ scaleX: -1 }] }}>
             {showMonthLabels && <MonthLabels monthLabels={monthLabels} theme={theme} />}
-            <View style={styles.row}>{ready && weeks.map((week, i) => <WeekColumn key={i} week={week} dataMap={dataMap} colorScale={colorScale} theme={theme} cellMode={cellMode} autoScale={autoScale} dataRange={dataRange} onCellPress={handleCellPress} animated={animated} renderCell={renderCell} columnIndex={i} totalColumns={weeks.length} animationDirection={animationDirection} animationDuration={animationDuration} waveStep={step} selectedDate={selectedDate} today={today} minDate={minDate} pressable={pressable} />)}</View>
+            <View style={styles.row}>
+              {blankWeeks > 0 && <View style={{ width: blankWeeks * pitch }} />}
+              {weeks.slice(blankWeeks).map((week, i) => (
+                <WeekColumn key={totalWeeks - blankWeeks - i} week={week} dataMap={dataMap} colorScale={colorScale} theme={theme} cellMode={cellMode} autoScale={autoScale} dataRange={dataRange} onCellPress={handleCellPress} animated={animated} renderCell={renderCell} columnIndex={blankWeeks + i} totalColumns={totalWeeks} animationDirection={animationDirection} animationDuration={animationDuration} waveStep={step} selectedDate={selectedDate} today={today} todayPulses={todayPulses} minDate={minDate} pressable={pressable} />
+              ))}
+            </View>
           </View>
         </ScrollView>
 

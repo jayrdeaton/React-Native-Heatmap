@@ -57,6 +57,7 @@ export default function App() {
 | `animated` | `boolean` | `false` | Enable all animations (the ripple, today pulse, press spring). |
 | `animationDirection` | `'ltr' \| 'rtl'` | `'rtl'` | Where the ripple starts: `'rtl'` from the newest week, `'ltr'` from the oldest. |
 | `animationDuration` | `number` | `350` | How long one day's fade takes, in ms. The ripple's spread and today's pulse are measured in it. |
+| `todayPulses` | `number` | - | How many times today pulses (with `animated`) before it rests, `0` for not at all. Left out, it pulses for as long as it's on screen. On Android any view that animates forever has the whole screen redrawn every frame, so a calendar on a long page is cheaper with a few. |
 | `scrollEnabled` | `boolean` | `true` | Enable or disable horizontal scrolling. |
 | `onDayPress` | `(point: DataPoint \| null, date: string) => void` | - | Called when a cell is tapped. |
 | `onSelectionChange` | `(date: string \| null) => void` | - | Called when the selected day (outlined, tooltip open) changes, with `null` once a second tap or a tap elsewhere clears it. For showing something about the selected day. With `selectedDate` set, it's the day a tap asks for. |
@@ -74,7 +75,7 @@ export default function App() {
 ## Cell modes
 
 ### `solid` (default)
-Each cell is a flat colored rectangle, identical to the GitHub contribution graph.
+Each cell is a flat colored rectangle, identical to the GitHub contribution graph. It's the cheapest by far: a plain `View`, where the other modes draw an SVG a day.
 
 ### `gradient`
 A radial gradient blooms from the center of each cell - dim at the center, full color at the edges.
@@ -104,7 +105,7 @@ Pass `animated` to enable all animations. No extra dependencies - uses the built
 ```
 
 - **Ripple**: when a day's data arrives or changes (new data, a filter, a new busiest day rescaling every shade), its next color fades in over the one it shows, on a delay that grows with each week from where the wave starts (today's column by default), so the change ripples across the calendar and every day passes through the shades between. The wave waits a tenth of `animationDuration` a week, but crosses the weeks in view in at most 1.2 `animationDuration`s, so it's as quick across a wide screen as a phone. A change arriving mid-wave carries on from where each day is, and days the wave hasn't reached keep their old color until it does. It runs natively on iOS and Android and as a CSS animation on web. A day that has data when the calendar first draws shows it at once, and days drawn by `renderCell` change at once.
-- **Today pulse**: the current day cell breathes with a looping scale animation, natively on iOS and Android and as a CSS animation on web, so it costs no JavaScript there. It's also outlined in `todayBorderColor`; set that to `'transparent'` to mark today by the pulse alone. The day whose tooltip is open is outlined in `selectedBorderColor`, today included.
+- **Today pulse**: the current day cell breathes with a looping scale animation (a few times with `todayPulses`, otherwise for as long as it's on screen), natively on iOS and Android and as a CSS animation on web, so it costs no JavaScript there. It's also outlined in `todayBorderColor`; set that to `'transparent'` to mark today by the pulse alone. The day whose tooltip is open is outlined in `selectedBorderColor`, today included.
 - **Press spring**: cells scale down on press and spring back on release.
 
 The current day always receives a border indicator regardless of the `animated` prop.

@@ -130,6 +130,9 @@ export interface HeatmapProps {
   animated?: boolean
   animationDirection?: 'ltr' | 'rtl'
   animationDuration?: number
+  /** How many times today pulses as the calendar first shows, then rests. Left out, it pulses for as long as it's on screen,
+   * which on Android redraws the whole screen every frame for as long. */
+  todayPulses?: number
   onEndReached?: () => void
   onEndReachedThreshold?: number
   tooltipLabel?: string

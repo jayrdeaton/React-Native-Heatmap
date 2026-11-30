@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type React from 'react'
+import React, { useEffect } from 'react'
+import * as ReactNative from 'react-native'
 import { Animated } from 'react-native'
 import * as svg from 'react-native-svg'
 
@@ -312,9 +313,10 @@ describe('Heatmap.Calendar', () => {
   })
 
   // The grid waits for the first idle moment: requestIdleCallback where the runtime has it
-  // (React Native, Chrome), a zero-delay timeout where it doesn't (Safari on web).
+  // (React Native, Chrome), a zero-delay timeout where it doesn't (Safari on web). The weeks in view come first (the mocked View
+  // measures 300pt, so 18 of them) and the older ones 4 at a time.
   describe('deferred grid render', () => {
-    const CELL_LABEL = '2026-01-15: 3 events'
+    const CELL_LABEL = '2026-05-17: 20 events'
     const originalRequestIdleCallback = globalThis.requestIdleCallback
     const originalCancelIdleCallback = globalThis.cancelIdleCallback
 
@@ -334,9 +336,24 @@ describe('Heatmap.Calendar', () => {
 
     describe('with requestIdleCallback', () => {
       let idleCallback: IdleRequestCallback | undefined
+      let frames: FrameRequestCallback[] = []
+      const originalFrames = { requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame }
+      const frame = () => act(() => frames.splice(0).forEach((callback) => callback(0)))
+      const idle = () => act(() => idleCallback?.({ didTimeout: false, timeRemaining: () => 50 }))
+      // The weeks in view, then each step: the frames that put what's drawn on screen, and an idle moment
+      const step = () => {
+        frame()
+        frame()
+        idle()
+      }
+
+      afterEach(() => Object.assign(globalThis, originalFrames))
 
       beforeEach(() => {
         idleCallback = undefined
+        frames = []
+        globalThis.requestAnimationFrame = (callback) => frames.push(callback)
+        globalThis.cancelAnimationFrame = jest.fn()
         globalThis.requestIdleCallback = jest.fn((callback: IdleRequestCallback) => {
           idleCallback = callback
           return 7
@@ -348,8 +365,59 @@ describe('Heatmap.Calendar', () => {
         render(<Heatmap.Calendar data={SAMPLE_DATA} startDate={FIXED_START} endDate={FIXED_END} />)
         expect(globalThis.requestIdleCallback).toHaveBeenCalledTimes(1)
         expect(screen.queryByLabelText(CELL_LABEL)).toBeNull()
-        act(() => idleCallback?.({ didTimeout: false, timeRemaining: () => 50 }))
+        idle()
         expect(screen.getByLabelText(CELL_LABEL)).toBeTruthy()
+      })
+
+      it('draws the weeks in view first and the older ones a few at a time, in the place they keep', () => {
+        const view = jest.spyOn(ReactNative, 'View')
+        // The blank the weeks to come take, which nothing else in the calendar is drawn as: a width and no more
+        const blank = () =>
+          view.mock.calls
+            .map(([props]) => props.style as Record<string, number>)
+            .filter((style) => style && Object.keys(style).join() === 'width')
+            .at(-1)?.width
+        render(<Heatmap.Calendar data={SAMPLE_DATA} startDate={FIXED_START} endDate={FIXED_END} />)
+        const columns = () => screen.queryAllByLabelText(/^\d{4}-\d{2}-\d{2}: /).length
+        idle()
+        // 17 full weeks and the Sunday that opens the newest
+        expect(columns()).toBe(17 * 7 + 1)
+        expect(blank()).toBe((54 - 18) * 18)
+        // January is further back than that
+        expect(screen.queryByLabelText('2026-01-15: 3 events')).toBeNull()
+        // The next wait for these to be on screen: two frames, then an idle moment
+        idleCallback = undefined
+        frame()
+        idle()
+        expect(columns()).toBe(17 * 7 + 1)
+        frame()
+        idle()
+        expect(columns()).toBe(21 * 7 + 1)
+        expect(blank()).toBe((54 - 22) * 18)
+        expect(screen.getByLabelText('2026-01-15: 3 events')).toBeTruthy()
+        for (let i = 0; i < 8; i++) step()
+        expect(columns()).toBe(366)
+        // All drawn, it asks for no more idle moments
+        expect(globalThis.requestIdleCallback).toHaveBeenCalledTimes(10)
+        view.mockRestore()
+      })
+
+      it('keeps the weeks drawn where they are as older ones come in or the range reaches further back', () => {
+        const mounts = jest.fn()
+        const Day = ({ date }: { date: string }) => {
+          useEffect(() => mounts(date), [date])
+          return null
+        }
+        const renderCell = (_: DataPoint | null, date: string) => <Day date={date} />
+        const calendar = (start: Date) => <Heatmap.Calendar data={SAMPLE_DATA} startDate={start} endDate={FIXED_END} renderCell={renderCell} />
+        const { rerender } = render(calendar(FIXED_START))
+        idle()
+        for (let i = 0; i < 9; i++) step()
+        expect(mounts).toHaveBeenCalledTimes(366)
+        mounts.mockClear()
+        rerender(calendar(new Date(2025, 3, 20)))
+        for (let i = 0; i < 2; i++) step()
+        expect(mounts.mock.calls.flat().sort().at(-1)).toBe('2025-05-16')
       })
 
       it('cancels the pending idle callback on unmount', () => {
@@ -550,10 +618,11 @@ describe('Heatmap.Calendar', () => {
     const MAY_20 = new Date(Date.UTC(2026, 4, 20, 12))
     // Each Rect as an element carrying its stroke, so the day holding today's outline can be read from its cell's label
     const outlinedDays = (container: HTMLElement) => Array.from(container.querySelectorAll(`[data-stroke="${TODAY_COLOR}"]`)).map((element) => element.closest('[aria-label]')?.getAttribute('aria-label'))
-    // Draws the calendar on fake timers, letting in its cells (deferred to a zero-delay timeout where jsdom has no idle callback)
+    // Draws the calendar on fake timers, letting in its cells (deferred to zero-delay timeouts where jsdom has no idle callback, the
+    // weeks in view in the first and 4 more in each after it, two frames on)
     const draw = (ui: React.ReactElement) => {
       const utils = render(ui)
-      act(() => jest.advanceTimersByTime(0))
+      for (let i = 0; i < 12; i++) act(() => jest.advanceTimersByTime(50))
       return utils
     }
 
@@ -602,6 +671,13 @@ describe('Heatmap.Calendar', () => {
       jest.setSystemTime(beforeMidnight + 60000)
       rerender(<Heatmap.Calendar data={[]} startDate={MAY_1} endDate={MAY_20} theme={theme} timeZone={timeZone} />)
       expect(outlinedDays(container)).toEqual(['2026-05-18: 0 events'])
+    })
+
+    it('pulses today as many times as todayPulses says', () => {
+      const loop = jest.spyOn(Animated, 'loop')
+      jest.useFakeTimers({ now: new Date(2026, 4, 17, 12) })
+      draw(<Heatmap.Calendar data={[]} startDate={MAY_1} endDate={MAY_20} animated todayPulses={3} />)
+      expect(loop.mock.calls.map(([, config]) => config)).toEqual([{ iterations: 3 }])
     })
 
     it('ends the default range on the UTC today, and moves it on with today', () => {
